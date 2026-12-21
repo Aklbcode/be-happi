@@ -42,14 +42,44 @@ let reglages: ReglagesGoogle | null = null;
   }
 })();
 
+/**
+ * Relie l'app au Sheet avec le lien reçu (collé à la main) : utile sur iPhone, où l'app ajoutée à
+ * l'écran d'accueil ne voit pas ce que Safari a gardé. Renvoie false si le texte n'est pas un lien d'IPES App.
+ */
+export function relierAvecLien(texte: string): boolean {
+  const t = texte.trim();
+  let r = lireParametre(t);
+  if (!r) {
+    try {
+      r = lireParametre(new URL(t).searchParams.get('g'));
+    } catch {
+      r = null;
+    }
+  }
+  if (!r) return false;
+  try {
+    window.localStorage.setItem(CLE_STOCKAGE, `${r.script}~${r.cle}`);
+  } catch {
+    return false;
+  }
+  reglages = r;
+  return true;
+}
+
+/** L'app est-elle ouverte depuis l'écran d'accueil (installée) ? */
+export const appInstallee = (): boolean =>
+  typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
+
 /** La Tour lit-elle un Google Sheet ? */
 export const googleActif = (): boolean => !!reglages;
 
 /** Pour les tests. */
-export function utiliserReglagesGoogle(r: ReglagesGoogle | null, envoi?: Envoi, mail?: string): void {
+export function utiliserReglagesGoogle(r: ReglagesGoogle | null, envoi?: Envoi, mail?: string, s?: Session | null): void {
   reglages = r;
   if (envoi) envoyer = envoi;
   if (mail !== undefined) mailForce = mail;
+  sessionTest = s;
+  connexion = null;
   etat = null;
   promesse = null;
   identite = null;
@@ -87,11 +117,27 @@ export class ErreurScript extends Error {
 async function script(action: string, donnees: Record<string, unknown> = {}): Promise<any> {
   if (!reglages) throw new ErreurScript(400, 'IPES App n’est pas reliée à un Google Sheet.');
   const mail = await adresse();
+  const s = session();
+  try {
+    return await envoyerAuScript({ action, mail, ...(s ? { session: s.session } : {}), ...donnees }, action === 'lire' || action === 'qui' ? 3 : 1);
+  } catch (e) {
+    // Pas de session valable (code obligatoire, session retirée dans le Sheet) : on demande un code.
+    if (e instanceof ErreurScript && e.status === 401 && e.message === 'SESSION') {
+      oublierSession();
+      connexion = { mail: mail || s?.mail || '' };
+      identite = null;
+      throw new ErreurScript(401, 'CONNEXION');
+    }
+    throw e;
+  }
+}
+
+async function envoyerAuScript(donnees: Record<string, unknown>, essais: number): Promise<any> {
+  if (!reglages) throw new ErreurScript(400, 'IPES App n’est pas reliée à un Google Sheet.');
   const url = `https://script.google.com/macros/s/${reglages.script}/exec`;
-  const corps = JSON.stringify({ action, cle: reglages.cle, mail, appareil: appareil(), ...donnees });
+  const corps = JSON.stringify({ cle: reglages.cle, appareil: appareil(), ...donnees });
   // Une lecture qui échoue sur le réseau (téléphone qui sort de veille, Google lent à démarrer) est
   // retentée deux fois. Une écriture, jamais : elle a peut-être été faite.
-  const essais = action === 'lire' || action === 'qui' ? 3 : 1;
   let r: any;
   for (let i = 1; ; i++) {
     try {
@@ -115,32 +161,119 @@ async function script(action: string, donnees: Record<string, unknown> = {}): Pr
 // ---------- Qui est connecté ? ----------
 
 /** Un numéro au hasard propre à cet appareil (le script note chaque nouvel appareil d'une adresse). */
+const nouvelAppareil = (): string => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`).slice(0, 36);
+/** Sans stockage (navigation privée, tests) : un numéro pour la durée de la page. */
+let appareilPage = '';
 function appareil(): string {
   try {
     let a = window.localStorage.getItem('latour-appareil');
     if (!a) {
-      a = (crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`).slice(0, 36);
+      a = nouvelAppareil();
       window.localStorage.setItem('latour-appareil', a);
     }
     return a;
   } catch {
-    return '';
+    return (appareilPage ||= nouvelAppareil());
   }
 }
 
 let mailForce: string | undefined;
 let identite: Promise<string> | null = null;
 
-/** L'adresse donnée par Teams. Hors de Teams, personne n'est reconnu. */
-async function adresse(): Promise<string> {
+/** L'adresse donnée par Teams (ou par les tests) ; '' hors de Teams. */
+async function adresseTeams(): Promise<string> {
   if (mailForce !== undefined) return mailForce;
   identite ??= import('../lib/teams').then((t) => t.indiceConnexion()).then((m) => (m ?? '').toLowerCase());
   const m = await identite;
+  if (!m) identite = null;
+  return m;
+}
+
+/**
+ * Qui est connecté : l'adresse de la session ouverte par code, sinon celle de Teams. Hors de
+ * Teams et sans session, on demande un code (écran ConnexionCode).
+ */
+async function adresse(): Promise<string> {
+  const s = session();
+  if (s) return s.mail;
+  const m = await adresseTeams();
   if (!m) {
-    identite = null;
-    throw new ErreurScript(401, 'Ouvre IPES App dans Teams : c’est Teams qui dit à l’app qui tu es.');
+    connexion = { mail: '' };
+    throw new ErreurScript(401, 'CONNEXION');
   }
   return m;
+}
+
+// ---------- Connexion par code (hors de Teams) ----------
+
+const CLE_SESSION = 'ipes-session';
+interface Session {
+  mail: string;
+  session: string;
+}
+let sessionTest: Session | null | undefined;
+
+function session(): Session | null {
+  if (sessionTest !== undefined) return sessionTest;
+  try {
+    const o = JSON.parse(window.localStorage.getItem(CLE_SESSION) ?? 'null');
+    return o && typeof o.mail === 'string' && typeof o.session === 'string' ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+function garderSession(s: Session | null): void {
+  if (sessionTest !== undefined) {
+    sessionTest = s;
+    return;
+  }
+  try {
+    if (s) window.localStorage.setItem(CLE_SESSION, JSON.stringify(s));
+    else window.localStorage.removeItem(CLE_SESSION);
+  } catch {
+    /* navigation privée : la session ne durera que le temps de la page */
+  }
+}
+
+function oublierSession(): void {
+  garderSession(null);
+}
+
+/** Un code est à demander (pas de session, ou session refusée). mail : adresse à proposer. */
+let connexion: { mail: string } | null = null;
+export const connexionRequise = (): { mail: string } | null => connexion;
+
+/** Une session ouverte par code est-elle en place sur cet appareil ? */
+export const sessionOuverte = (): boolean => !!session();
+
+/** L'adresse que Teams donne, pour préremplir l'écran de connexion. */
+export const adressePourConnexion = async (): Promise<string> => connexion?.mail || (await adresseTeams().catch(() => ''));
+
+/** Envoie un code à 6 chiffres à cette adresse (si elle fait partie du personnel). */
+export async function demanderCode(mail: string): Promise<void> {
+  await envoyerAuScript({ action: 'code', mail: mail.trim().toLowerCase() }, 1);
+}
+
+/** Échange le code contre une session gardée sur cet appareil. */
+export async function validerCode(mail: string, code: string): Promise<void> {
+  const m = mail.trim().toLowerCase();
+  const r = await envoyerAuScript({ action: 'verifier', mail: m, code: code.replace(/\D/g, '') }, 1);
+  if (typeof r.session !== 'string') throw new ErreurScript(500, 'Réponse inattendue du script : mets-le à jour.');
+  garderSession({ mail: m, session: r.session });
+  connexion = null;
+  etat = null;
+  promesse = null;
+  dernier = null;
+}
+
+/** Se déconnecter de cet appareil (ordinateur partagé). */
+export function seDeconnecter(): void {
+  oublierSession();
+  connexion = { mail: '' };
+  etat = null;
+  promesse = null;
+  dernier = null;
 }
 
 /** Noms encore libres quand l'adresse n'a pas été reconnue (le prof choisit le sien une fois). */

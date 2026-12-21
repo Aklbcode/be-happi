@@ -1,13 +1,13 @@
 {
   "name": "IPES App – IPES Tubize",
   "short_name": "IPES App",
-  "description": "L'école en direct : horaires, locaux, absences, élèves, et Happi, l'assistant.",
+  "description": "L'école en direct pour les profs : horaire, déplacements de cours, locaux libres, matériel.",
   "lang": "fr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#F2F4F8",
-  "theme_color": "#0F1630",
+  "background_color": "#F4EFE7",
+  "theme_color": "#24453C",
   "icons": [
     {
       "src": "icon-192.png",
@@ -23,16 +23,10 @@
   ],
   "shortcuts": [
     {
-      "name": "Happi",
-      "short_name": "Happi",
-      "description": "Poser une question à l'assistant",
-      "url": "./#/happi"
-    },
-    {
-      "name": "Où est ?",
-      "short_name": "Où est ?",
-      "description": "Un collègue, une classe, un local",
-      "url": "./#/ouest"
+      "name": "Horaire",
+      "short_name": "Horaire",
+      "description": "Ta semaine et les déplacements possibles",
+      "url": "./#/horaire"
     },
     {
       "name": "Locaux libres",
@@ -41,10 +35,16 @@
       "url": "./#/locaux"
     },
     {
-      "name": "Signaler un problème",
-      "short_name": "Signaler",
-      "description": "Un problème dans un local",
-      "url": "./#/signaler"
+      "name": "Où est ?",
+      "short_name": "Où est ?",
+      "description": "Un collègue, une classe, un local",
+      "url": "./#/ouest"
+    },
+    {
+      "name": "Matériel",
+      "short_name": "Matériel",
+      "description": "Réserver un rack ou un projecteur",
+      "url": "./#/materiel"
     }
   ]
 }

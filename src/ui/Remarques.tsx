@@ -5,9 +5,11 @@ import type { Remarque } from '../logic/remarques';
 import { Icon } from './Icon';
 import { OPTIONS, lienActif } from '../options';
 
-export function Remarques({ remarques }: { remarques: Remarque[] }) {
+export function Remarques({ remarques: toutes }: { remarques: Remarque[] }) {
   // Une ligne par constat ; on touche pour lire le détail et l'action.
   const [ouverte, setOuverte] = useState<string | null>(null);
+  // Pas de constat qui renvoie vers un service coupé dans cette version (signalements, infos…).
+  const remarques = toutes.filter((r) => !r.action || lienActif(r.action.href));
   if (!remarques.length) return null;
   return (
     <section className="pile pile--8" aria-label={OPTIONS.happi ? 'Happi a remarqué' : 'À remarquer'}>
@@ -30,7 +32,7 @@ export function Remarques({ remarques }: { remarques: Remarque[] }) {
             {ici && (
               <div className="pile remarque-corps">
                 <p className="texte">{r.texte}</p>
-                {r.action && lienActif(r.action.href) && (
+                {r.action && (
                   <a className="lien-action" href={r.action.href}>
                     {r.action.libelle}
                   </a>

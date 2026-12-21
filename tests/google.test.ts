@@ -6,11 +6,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { iso, plusJours } from '../src/lib/calendar';
-import { lireParametre, utiliserReglagesGoogle, choixEnAttente, associer, chercherNom, appareilEnAttente } from '../src/data/google';
+import { lireParametre, utiliserReglagesGoogle, choixEnAttente, associer, chercherNom, appareilEnAttente, connexionRequise, demanderCode, validerCode } from '../src/data/google';
 import { chargerSharePoint, enregistrerPlage, enregistrerReservation, modifierSeance, profil } from '../src/data/sharepoint';
 
 const CLE = 'cle-de-test-1234567890';
+/** Le vrai script ; la connexion par code est coupée sauf pour son propre test (codeGs(true)). */
+const codeGs = (codeObligatoire = false) => {
+  const t = readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8');
+  return codeObligatoire ? t : t.replace('const CODE_OBLIGATOIRE = true;', 'const CODE_OBLIGATOIRE = false;');
+};
 const J = (n: number) => iso(plusJours(new Date(), n));
 
 // ---------- Faux Google Sheets ----------
@@ -81,7 +87,11 @@ const contexte = vm.createContext({
   MailApp: { getRemainingDailyQuota: () => 100, sendEmail: (m: { to: string; subject: string; body: string; attachments?: { texte: string }[] }) => void mailsEnvoyes.push(m) },
   Utilities: {
     newBlob: (texte: string) => ({ texte }),
-    getUuid: () => `${Math.random().toString(16).slice(2, 10)}-${Math.random().toString(16).slice(2, 10)}`,
+    DigestAlgorithm: { SHA_256: 'sha256' },
+    Charset: { UTF_8: 'utf8' },
+    // Comme Google : des octets signés (-128 à 127).
+    computeDigest: (_a: string, t: string) => Array.from(createHash('sha256').update(t, 'utf8').digest()).map((b) => (b > 127 ? b - 256 : b)),
+    getUuid: () => crypto.randomUUID(),
     // Le test tourne à l'heure locale de la machine : assez pour des dates à minuit.
     formatDate: (d: Date, _tz: string, f: string) => {
       const date = `${d.getFullYear()}-${deuxChiffres(d.getMonth() + 1)}-${deuxChiffres(d.getDate())}`;
@@ -90,7 +100,7 @@ const contexte = vm.createContext({
     },
   },
 });
-vm.runInContext(readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8').replace('__CLE__', CLE).replace("const DESTINATAIRE_NOTIF = '';", "const DESTINATAIRE_NOTIF = 'flow@ecole.example';").replace("const APP_TEAMS = '';", "const APP_TEAMS = '00000000-0000-0000-0000-000000000000';").replace("const ADMIN_SUGGESTIONS = '';", "const ADMIN_SUGGESTIONS = 'admin@ecole.example';").replace('const APPAREILS_ROLES = true;', 'const APPAREILS_ROLES = false;'), contexte);
+vm.runInContext(codeGs().replace('__CLE__', CLE).replace("const DESTINATAIRE_NOTIF = '';", "const DESTINATAIRE_NOTIF = 'flow@ecole.example';").replace("const APP_TEAMS = '';", "const APP_TEAMS = '00000000-0000-0000-0000-000000000000';").replace("const ADMIN_SUGGESTIONS = '';", "const ADMIN_SUGGESTIONS = 'admin@ecole.example';").replace('const APPAREILS_ROLES = true;', 'const APPAREILS_ROLES = false;'), contexte);
 const doPost = contexte.doPost as (e: unknown) => string;
 const envoi = async (_url: string, corps: string) => JSON.parse(doPost({ postData: { contents: corps } }));
 
@@ -269,7 +279,7 @@ test('le cache suit les écritures et les modifications à la main', () => {
 
 test('un script collé sans sa clé ne répond à personne', () => {
   const c2 = vm.createContext({ ...contexte });
-  vm.runInContext(readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8'), c2);
+  vm.runInContext(codeGs(), c2);
   assert.equal(JSON.parse((c2.doPost as (e: unknown) => string)({ postData: { contents: JSON.stringify({ action: 'lire', cle: '__CLE__', mail: prof }) } })).status, 503);
 });
 
@@ -489,7 +499,7 @@ test('« rien n’a changé » : l’app qui a déjà la bonne copie ne la reço
 test('un rôle ne vaut que depuis un appareil approuvé (onglet Appareils)', async () => {
   // Le même script, avec la règle allumée (comme en vrai), sur le même classeur.
   const strict = vm.createContext({ ...contexte });
-  vm.runInContext(readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8').replace('__CLE__', CLE).replace("const ADMIN_SUGGESTIONS = '';", "const ADMIN_SUGGESTIONS = 'admin@ecole.example';"), strict);
+  vm.runInContext(codeGs().replace('__CLE__', CLE).replace("const ADMIN_SUGGESTIONS = '';", "const ADMIN_SUGGESTIONS = 'admin@ecole.example';"), strict);
   const poster = strict.doPost as (e: unknown) => string;
   const dire = (o: Record<string, unknown>) => JSON.parse(poster({ postData: { contents: JSON.stringify({ cle: CLE, ...o }) } }));
   const direction = 'direction@ecole.example';
@@ -555,7 +565,7 @@ test('un rôle ne vaut que depuis un appareil approuvé (onglet Appareils)', asy
 
 test('réglages privés dans un second fichier (PRIVE) : ils passent avant ceux du modèle', () => {
   const autre = vm.createContext({ ...contexte, PRIVE: { CLE: 'une-autre-cle-privee-123456', ADMIN_SUGGESTIONS: 'chef@ecole.example' } });
-  vm.runInContext(readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8'), autre);
+  vm.runInContext(codeGs(), autre);
   const poster = autre.doPost as (e: unknown) => string;
   const dire = (o: Record<string, unknown>) => JSON.parse(poster({ postData: { contents: JSON.stringify(o) } }));
   // Le modèle public tel quel, sans clé écrite dedans : c'est celle de PRIVE qui vaut.
@@ -563,11 +573,66 @@ test('réglages privés dans un second fichier (PRIVE) : ils passent avant ceux 
   assert.equal(dire({ action: 'lire', cle: CLE, mail: prof }).status, 401);
   // Sans PRIVE ni clé : le script ne répond à personne.
   const nu = vm.createContext({ ...contexte });
-  vm.runInContext(readFileSync(new URL('../google/Code.gs', import.meta.url), 'utf8'), nu);
+  vm.runInContext(codeGs(), nu);
   assert.equal(JSON.parse((nu.doPost as (e: unknown) => string)({ postData: { contents: JSON.stringify({ action: 'lire', cle: '__CLE__', mail: prof }) } })).status, 503);
   assert.match(JSON.parse((nu.doGet as () => string)()).version, /^\d{4}-\d{2}-\d{2}$/);
   // L'adresse …/exec dit si la clé est en place, sans la montrer.
   assert.equal(JSON.parse((nu.doGet as () => string)()).configure, false);
   assert.equal(JSON.parse((autre.doGet as () => string)()).configure, true);
   assert.ok(!(autre.doGet as () => string)().includes('une-autre-cle'));
+});
+
+test('hors de Teams : connexion par un code reçu par mail, une session par appareil', async () => {
+  const strict = vm.createContext({ ...contexte });
+  vm.runInContext(codeGs(true).replace('__CLE__', CLE), strict);
+  const poster = strict.doPost as (e: unknown) => string;
+  const dire = (o: Record<string, unknown>) => JSON.parse(poster({ postData: { contents: JSON.stringify({ cle: CLE, ...o }) } }));
+  const dernierCode = (a: string) => /(\d{6})/.exec([...mailsEnvoyes].reverse().find((m) => m.to === a)!.subject)![1];
+  mailsEnvoyes.length = 0;
+
+  // Une adresse envoyée sans session n'est plus crue sur parole, même avec la clé.
+  assert.equal(dire({ action: 'lire', mail: prof, appareil: 'pc' }).erreur, 'SESSION');
+  // Un élève qui porte le nom d'un prof ne reçoit rien : seules les adresses connues reçoivent un code.
+  assert.equal(dire({ action: 'code', mail: 'marie.lambert@ecole.example', appareil: 'pc' }).status, 404);
+  assert.equal(mailsEnvoyes.length, 0);
+
+  assert.equal(dire({ action: 'code', mail: prof, appareil: 'pc' }).status, 200);
+  const code = dernierCode(prof);
+  assert.equal(dire({ action: 'verifier', mail: prof, code: '000000' === code ? '111111' : '000000', appareil: 'pc' }).erreur, 'Code incorrect.');
+  assert.equal(dire({ action: 'verifier', mail: prof, code, appareil: 'autre-pc' }).status, 401, 'le code vaut pour l’appareil qui l’a demandé');
+  const ok = dire({ action: 'verifier', mail: prof, code, appareil: 'pc' });
+  assert.equal(ok.status, 200);
+  assert.equal(dire({ action: 'verifier', mail: prof, code, appareil: 'pc' }).status, 401, 'un code ne sert qu’une fois');
+  // Seule l'empreinte est gardée dans le Sheet.
+  assert.ok(!JSON.stringify(classeur.Connexions).includes(ok.session));
+
+  // La session fait foi : l'adresse envoyée par l'app est ignorée.
+  const lu = dire({ action: 'lire', mail: 'direction@ecole.example', session: ok.session, appareil: 'pc' });
+  assert.equal(lu.moi.nom, 'LAMBERT');
+  assert.deepEqual(lu.moi.roles, []);
+  assert.equal(dire({ action: 'lire', session: ok.session, appareil: 'telephone-vole' }).erreur, 'SESSION');
+  // Session effacée à la main dans l'onglet Connexions : l'appareil est déconnecté.
+  classeur.Connexions.find((l) => l[1] === 'pc')![2] = '';
+  (strict.onEdit as () => void)();
+  assert.equal(dire({ action: 'lire', session: ok.session, appareil: 'pc' }).erreur, 'SESSION');
+
+  // Cinq essais au plus par code ; trois codes par heure au plus.
+  dire({ action: 'code', mail: prof, appareil: 'pc' });
+  const c2 = dernierCode(prof);
+  for (let i = 0; i < 5; i++) dire({ action: 'verifier', mail: prof, code: c2 === '000000' ? '111111' : '000000', appareil: 'pc' });
+  assert.equal(dire({ action: 'verifier', mail: prof, code: c2, appareil: 'pc' }).status, 401);
+  dire({ action: 'code', mail: prof, appareil: 'pc' });
+  assert.equal(dire({ action: 'code', mail: prof, appareil: 'pc' }).status, 429);
+
+  // Dans l'app, hors de Teams : écran de connexion, code, puis l'horaire.
+  utiliserReglagesGoogle({ script: 'AKfycbxTESTTESTTESTTEST', cle: CLE }, async (_u: string, corps: string) => JSON.parse(poster({ postData: { contents: corps } })), '', null);
+  await assert.rejects(() => profil(), /CONNEXION/);
+  assert.ok(connexionRequise());
+  await demanderCode('Jean.Martin@ecole.example');
+  await validerCode('jean.martin@ecole.example', dernierCode('jean.martin@ecole.example'));
+  assert.equal(connexionRequise(), null);
+  const moi = await profil();
+  assert.equal(moi.email, 'jean.martin@ecole.example');
+  const ds = await chargerSharePoint(moi.email, moi.prenom);
+  assert.equal(ds.moi.nom, 'MARTIN (math)');
 });

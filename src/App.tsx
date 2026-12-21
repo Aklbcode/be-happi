@@ -1,3 +1,4 @@
+declare const __DEMO_FORCEE__: boolean;
 import { useEffect, useState, type ReactNode } from 'react';
 import { StoreProvider, useStore } from './data/store';
 import { useRoute, type Ecran } from './lib/route';
@@ -13,8 +14,10 @@ import { Bienvenue } from './ui/Bienvenue';
 import { ConfirmerEcole } from './ui/ConfirmerEcole';
 import { ChoisirProf } from './ui/ChoisirProf';
 import { AppareilAApprouver } from './ui/AppareilAApprouver';
+import { ConnexionCode } from './ui/ConnexionCode';
+import { CollerLien } from './ui/CollerLien';
 import { OPTIONS } from './options';
-import { appareilEnAttente, choixEnAttente, googleActif } from './data/google';
+import { appInstallee, appareilEnAttente, choixEnAttente, connexionRequise, googleActif } from './data/google';
 import { Aujourdhui } from './screens/Aujourdhui';
 import { Horaire } from './screens/Horaire';
 import { Deplacer } from './screens/Deplacer';
@@ -41,7 +44,7 @@ import { CapReussite } from './screens/CapReussite';
 
 function Coquille() {
   const route = useRoute();
-  const { toast, erreur, chargement, ds, profil, profils, peutValider } = useStore();
+  const { toast, erreur, chargement, ds, profil, profils, peutValider, demo } = useStore();
   const [noteVue, setNoteVue] = useState(false);
 
   useEffect(() => {
@@ -57,9 +60,14 @@ function Coquille() {
 
   // Version Google : pas encore reconnu (choisir son nom), ou rôle demandé depuis un appareil pas encore approuvé.
   const bloque = googleActif() && appareilEnAttente() === 'bloque';
-  const ecranSeul = bloque || (googleActif() && !!choixEnAttente());
+  const aConnecter = googleActif() && !!connexionRequise();
+  // App installée sans lien d'école (iPhone : l'écran d'accueil ne voit pas Safari) : pas la démo.
+  const aRelier = demo && !__DEMO_FORCEE__ && appInstallee();
+  const ecranSeul = aRelier || aConnecter || bloque || (googleActif() && !!choixEnAttente());
   let vue: ReactNode;
-  if (bloque) vue = <AppareilAApprouver />;
+  if (aRelier) vue = <CollerLien />;
+  else if (aConnecter) vue = <ConnexionCode />;
+  else if (bloque) vue = <AppareilAApprouver />;
   else if (googleActif() && choixEnAttente()) vue = <ChoisirProf />;
   else if (!autorise) vue = <NonAutorise />;
   else

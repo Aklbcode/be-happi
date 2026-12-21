@@ -12,7 +12,7 @@ import { nomAffiche } from '../logic/horaire';
 import { indiceTeams } from '../lib/reglages';
 import { CeQuiCompte } from './CeQuiCompte';
 import { ecranActif } from '../options';
-import { googleActif } from '../data/google';
+import { googleActif, seDeconnecter, sessionOuverte } from '../data/google';
 import { exporterAgenda } from '../logic/agenda';
 
 const Ctx = createContext<{ ouvrir: () => void }>({ ouvrir: () => {} });
@@ -212,6 +212,23 @@ function FeuilleMoi({ ouverte, fermer }: { ouverte: boolean; fermer: () => void 
           </a>
         )}
       </div>
+      {googleActif() && sessionOuverte() && (
+        <button
+          className="lien-action"
+          onClick={() => {
+            // Ordinateur partagé : on oublie la session et la copie des données gardée sur l'appareil.
+            seDeconnecter();
+            try {
+              localStorage.removeItem('behappi-cache-v3');
+            } catch {
+              /* rien à oublier */
+            }
+            window.location.reload();
+          }}
+        >
+          Se déconnecter de cet appareil
+        </button>
+      )}
     </Feuille>
   );
 }

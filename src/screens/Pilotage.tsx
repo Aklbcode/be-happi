@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { useStore } from '../data/store';
 import { ecranActif } from '../options';
 import { Entete } from '../ui/Entete';
+import { OPTIONS } from '../options';
 import { Icon } from '../ui/Icon';
 import { Regle, type CaseRegle } from '../ui/Regle';
 import { Remarques } from '../ui/Remarques';
@@ -208,7 +209,7 @@ export function Pilotage() {
             </span>
             <Icon nom="droite" />
           </a>}
-          {fermes.map((f) => (
+          {OPTIONS.signaler && fermes.map((f) => (
             <div key={f.local} className="carte carte--alerte">
               <div className="rangee">
                 <span className="vignette vignette--rose">

@@ -116,7 +116,7 @@ export function Plan() {
           <>
             <h2 className="chiffre-heros">
               {b.reprises}
-              <small> {b.reprises > 1 ? 'heures de classe à reprendre' : 'heure de classe à reprendre'} sur {b.sansProf} sans prof</small>
+              <small> {b.reprises > 1 ? 'heures reprises' : 'heure reprise'} sur {b.sansProf} sans prof</small>
             </h2>
             {b.reprises > 0 ? (
               <p className="texte">

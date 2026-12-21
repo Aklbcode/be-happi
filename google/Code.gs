@@ -3,7 +3,8 @@
  *
  * Ce script vit DANS le Google Sheet privé (Extensions → Apps Script). Il est la seule porte
  * d'entrée vers les données : l'app lui envoie la clé secrète et l'adresse du prof connecté
- * (donnée par Teams) ; il ne répond qu'aux personnes de l'onglet Profs (ou de l'onglet Roles).
+ * (donnée par Teams, ou prouvée par un code reçu par mail : voir « Connexion par code ») ; il ne
+ * répond qu'aux personnes de l'onglet Profs (ou de l'onglet Roles).
  *
  * Déploiement : Déployer → Nouveau déploiement → Application Web
  *   - Exécuter en tant que : moi
@@ -28,6 +29,7 @@
  * Les réglages privés (clé, adresses, dates de l'école) se donnent de deux façons :
  *   - conseillé : un second fichier du projet Apps Script, « Prive.gs », qui contient
  *       const PRIVE = { CLE: '…', ADMIN_SUGGESTIONS: '…', DESTINATAIRE_NOTIF: '…', APP_TEAMS: '…',
+ *                       CODE_OBLIGATOIRE: true, DOMAINE_PERSONNEL: '',
  *                       STAGES_DEPART: […], AGENDA_DEPART: […], LOTS: […] };
  *     Ce fichier-ci se remplace alors tel quel à chaque mise à jour, sans rien y réécrire ;
  *   - ou, comme avant, les valeurs écrites directement dans ce fichier (CLE, ADMIN_SUGGESTIONS…).
@@ -35,7 +37,7 @@
  */
 
 /** La version de ce script : visible en ouvrant l'adresse …/exec dans un navigateur. */
-const VERSION_SCRIPT = '2026-11-15';
+const VERSION_SCRIPT = '2026-12-21';
 
 const CLE = '__CLE__';
 
@@ -116,7 +118,7 @@ function doGet() {
   // « configure » : la clé privée est bien là (Prive.gs, ou écrite dans ce fichier). Rien d'autre n'est dit.
   const cle = cleSecrete();
   const configure = cle.indexOf('__') !== 0 && cle.length >= 20;
-  return json({ ok: true, app: 'IPES App', version: VERSION_SCRIPT, configure, message: configure ? 'Le script répond. Ouvre IPES App dans Teams.' : 'Le script répond, mais la clé manque (fichier Prive.gs).' });
+  return json({ ok: true, app: 'IPES App', version: VERSION_SCRIPT, configure, message: configure ? 'Le script répond. Ouvre IPES App avec ton lien.' : 'Le script répond, mais la clé manque (fichier Prive.gs).' });
 }
 
 function doPost(e) {
@@ -132,8 +134,22 @@ function doPost(e) {
   }
   if (!q || q.cle !== cle) return json({ status: 401, erreur: 'Clé refusée.' });
   try {
-    const mail = String(q.mail || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail) || mail.length > 120) return json({ status: 401, erreur: 'Adresse manquante : ouvre IPES App dans Teams.' });
+    // Connexion par code (hors de Teams) : demander un code, puis l'échanger contre une session.
+    if (q.action === 'code' || q.action === 'verifier') {
+      const cible = String(q.mail || '').trim().toLowerCase();
+      if (!adresseValide(cible)) return json({ status: 400, erreur: 'Adresse e-mail invalide.' });
+      if (tropDeDemandes(cible)) return json({ status: 429, erreur: 'Trop de demandes en peu de temps : réessaie dans une minute.' });
+      return json(q.action === 'code' ? envoyerCode(cible, q.appareil) : verifierCode(cible, q.code, q.appareil));
+    }
+    let mail = String(q.mail || '').trim().toLowerCase();
+    // Une session ouverte par code fait foi : l'adresse envoyée par l'app est alors ignorée.
+    if (q.session) {
+      mail = mailDeSession(q.session, q.appareil);
+      if (!mail) return json({ status: 401, erreur: 'SESSION' });
+    } else if (codeObligatoire()) {
+      return json({ status: 401, erreur: 'SESSION' });
+    }
+    if (!adresseValide(mail)) return json({ status: 401, erreur: 'Adresse manquante : ouvre IPES App dans Teams.' });
     if (tropDeDemandes(mail)) return json({ status: 429, erreur: 'Trop de demandes en peu de temps : réessaie dans une minute.' });
     try {
       noterAppareil(mail, q.appareil);
@@ -275,6 +291,124 @@ function prevenirAppareil(mail, a) {
   } catch (e) {
     /* le mail ne bloque jamais l'app */
   }
+}
+
+// ---------- Connexion par code (hors de Teams) ----------
+
+/**
+ * Hors de l'app Teams, personne ne dit au script qui ouvre l'app. La personne tape alors son
+ * adresse de l'école, reçoit un code à 6 chiffres par mail, et l'appareil reçoit une session
+ * (valable SESSION_JOURS jours). Seule l'empreinte de la session est gardée, dans l'onglet
+ * « Connexions » : vider la cellule « Session » d'une ligne déconnecte cet appareil (sous 10 min).
+ *
+ * CODE_OBLIGATOIRE (conseillé dès que le lien de l'app circule) : toute demande sans session est
+ * refusée, même depuis Teams. Une adresse envoyée par l'app n'est alors plus jamais crue sur parole.
+ *
+ * Un code n'est envoyé qu'aux adresses connues : colonne Email de l'onglet Profs, ou onglet Roles.
+ * Prenom.nom@ n'est accepté que si DOMAINE_PERSONNEL est réglé sur un domaine réservé au personnel
+ * (sinon un élève qui porte le nom d'un prof pourrait recevoir le code de ce prof).
+ */
+const CODE_OBLIGATOIRE = true;
+const DOMAINE_PERSONNEL = '';
+const SESSION_JOURS = 180;
+const codeObligatoire = () => prive('CODE_OBLIGATOIRE', CODE_OBLIGATOIRE) !== false;
+const domainePersonnel = () => String(prive('DOMAINE_PERSONNEL', DOMAINE_PERSONNEL) || '').trim().toLowerCase().replace(/^@/, '');
+const adresseValide = (m) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m) && m.length <= 120;
+
+function hacher(t) {
+  const octets = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(t), Utilities.Charset.UTF_8);
+  return octets.map((b) => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
+}
+
+/** Un nombre au hasard sûr (getUuid s'appuie sur un générateur cryptographique). */
+const hasard = () => parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 12), 16);
+
+/** Cette adresse peut-elle recevoir un code ? Sans rien écrire dans le Sheet. */
+function connuPourCode(mail) {
+  const d = donnees();
+  if (d.roles.some((r) => r[0] === mail)) return true;
+  if (d.profs.some((p) => avecMail(p) === mail)) return true;
+  const dom = domainePersonnel();
+  if (!dom || mail.split('@')[1] !== dom) return false;
+  const local = mail.split('@')[0];
+  const point = local.indexOf('.');
+  const cle = point >= 0 ? simple(local.slice(point + 1)) : '';
+  const trouves = cle ? d.profs.filter((p) => simple(nomSeul(String(p.Title || ''))) === cle) : [];
+  return trouves.length === 1 && !avecMail(trouves[0]);
+}
+
+function envoyerCode(mail, appareil) {
+  const a = idAppareil(appareil);
+  const c = cacheScript();
+  if (!a || !c || typeof MailApp === 'undefined') return { status: 503, erreur: 'Envoi de code indisponible pour le moment.' };
+  if (!connuPourCode(mail)) return { status: 404, erreur: "Cette adresse n'est pas dans la liste du personnel d'IPES App. Vérifie-la, ou demande à la personne qui gère l'app de l'ajouter." };
+  const heure = `cn|${mail}|${Math.floor(Date.now() / 3600000)}`;
+  const n = Number(c.get(heure) || 0);
+  if (n >= 3) return { status: 429, erreur: 'Trois codes déjà envoyés cette heure-ci : utilise le dernier reçu, ou réessaie plus tard.' };
+  if (MailApp.getRemainingDailyQuota() < 3) return { status: 503, erreur: "Plus d'envoi de code possible aujourd'hui (limite de Google). Réessaie demain matin." };
+  const code = String(hasard() % 1000000).padStart(6, '0');
+  c.put(`code|${mail}|${a}`, JSON.stringify({ h: hacher(code), n: 0 }), 600);
+  c.put(heure, String(n + 1), 3700);
+  MailApp.sendEmail({
+    to: mail,
+    subject: `IPES App · ton code : ${code}`,
+    body: `Ton code pour ouvrir IPES App sur cet appareil : ${code}\n\nIl est valable 10 minutes.\nTu ne l'as pas demandé ? Ne fais rien : sans ce code, personne ne peut ouvrir l'app à ton nom.`,
+    name: 'IPES App',
+  });
+  return { status: 200, envoye: true };
+}
+
+function feuilleConnexions() {
+  const classeur = SpreadsheetApp.getActive();
+  const f = classeur.getSheetByName('Connexions') || classeur.insertSheet('Connexions');
+  if (f.getLastRow() === 0) f.appendRow(['Mail', 'Appareil', 'Session', 'Créée']);
+  return f;
+}
+
+function verifierCode(mail, code, appareil) {
+  const a = idAppareil(appareil);
+  const c = cacheScript();
+  if (!a || !c) return { status: 503, erreur: 'Vérification indisponible pour le moment.' };
+  const k = `code|${mail}|${a}`;
+  const brut = c.get(k);
+  if (!brut) return { status: 401, erreur: 'Code expiré : demandes-en un nouveau.' };
+  const o = JSON.parse(brut);
+  if (o.n >= 5) {
+    c.remove(k);
+    return { status: 401, erreur: "Trop d'essais : demande un nouveau code." };
+  }
+  if (hacher(String(code || '').replace(/\D/g, '')) !== o.h) {
+    o.n += 1;
+    c.put(k, JSON.stringify(o), 600);
+    return { status: 401, erreur: 'Code incorrect.' };
+  }
+  c.remove(k);
+  const session = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
+  // « # » devant : le Sheet ne prend jamais l'empreinte pour un nombre.
+  feuilleConnexions().appendRow([mail, a, `#${hacher(session)}`, new Date().toISOString()]);
+  return { status: 200, session };
+}
+
+/** L'adresse d'une session encore valable sur cet appareil ; '' sinon. */
+function mailDeSession(session, appareil) {
+  const s = String(session || '');
+  const a = idAppareil(appareil);
+  if (!/^[a-f0-9]{40,80}$/.test(s) || !a) return '';
+  const h = hacher(s);
+  const c = cacheScript();
+  // Gardé dix minutes ; une modification à la main dans le Sheet change « ap|g » : effet immédiat.
+  const k = `se|${(c && c.get('ap|g')) || ''}|${h}|${a}`;
+  const vu = c && c.get(k);
+  if (vu) return vu;
+  const f = SpreadsheetApp.getActive().getSheetByName('Connexions');
+  const lignesF = f && f.getLastRow() > 1 ? f.getRange(2, 1, f.getLastRow() - 1, 4).getValues() : [];
+  const l = lignesF.find((x) => String(x[2]) === `#${h}` && String(x[1]) === a);
+  if (!l) return '';
+  const cree = l[3] instanceof Date ? l[3].getTime() : new Date(String(l[3])).getTime();
+  if (!(Date.now() - cree < SESSION_JOURS * 86400000)) return '';
+  const mail = String(l[0]).trim().toLowerCase();
+  if (c) c.put(k, mail, 600);
+  return mail;
 }
 
 /** Une valeur écrite par l'app : texte court ou nombre ; jamais une formule. */
