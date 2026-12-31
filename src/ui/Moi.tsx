@@ -13,6 +13,7 @@ import { indiceTeams } from '../lib/reglages';
 import { CeQuiCompte } from './CeQuiCompte';
 import { ecranActif } from '../options';
 import { googleActif, seDeconnecter, sessionOuverte } from '../data/google';
+import { GuideTelephone, guideUtile, titreGuide } from './GuideTelephone';
 import { exporterAgenda } from '../logic/agenda';
 
 const Ctx = createContext<{ ouvrir: () => void }>({ ouvrir: () => {} });
@@ -174,6 +175,8 @@ function FeuilleMoi({ ouverte, fermer }: { ouverte: boolean; fermer: () => void 
         </button>
       )}
 
+      {googleActif() && guideUtile() && <SurTelephone />}
+
       <Suggestion fermer={fermer} />
 
       {profils.includes('prof') && <CeQuiCompte />}
@@ -234,6 +237,30 @@ function FeuilleMoi({ ouverte, fermer }: { ouverte: boolean; fermer: () => void 
 }
 
 export const initiales = (prenom: string, nom: string): string => `${(prenom || '?').charAt(0)}${(nom || '').charAt(0)}`.toUpperCase();
+
+/** Poser l'icône sur l'écran d'accueil (téléphone, dans le navigateur seulement). */
+function SurTelephone() {
+  const [ouvert, setOuvert] = useState(false);
+  if (ouvert)
+    return (
+      <section className="carte" aria-label={titreGuide()}>
+        <h3 className="titre-s">{titreGuide()}</h3>
+        <GuideTelephone connecte />
+      </section>
+    );
+  return (
+    <button className="carte carte--lien" onClick={() => setOuvert(true)}>
+      <span className="vignette">
+        <Icon nom="tablette" />
+      </span>
+      <span className="pile grandit">
+        <span className="titre-s">{titreGuide()}</span>
+        <span className="petit">Une icône qui ouvre directement ton horaire</span>
+      </span>
+      <Icon nom="droite" />
+    </button>
+  );
+}
 
 /** « Une idée, une remarque ? » : envoyée à la personne qui gère l'app (onglet Suggestions du Sheet). */
 function Suggestion({ fermer }: { fermer: () => void }) {

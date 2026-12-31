@@ -10,6 +10,8 @@
 // Pour que tout le reste de l'app marche sans changer, ce module répond aux appels Microsoft Graph
 // comme le ferait SharePoint (même principe que la simulation), en lisant et écrivant dans le Sheet.
 
+import { adresseApresLecture, appInstallee, systeme } from '../lib/appareil';
+
 export interface ReglagesGoogle {
   script: string; // ID du déploiement (…/macros/s/<ID>/exec)
   cle: string;
@@ -31,12 +33,19 @@ let reglages: ReglagesGoogle | null = null;
   try {
     const u = new URL(window.location.href);
     const r = lireParametre(u.searchParams.get('g'));
-    if (r) {
-      window.localStorage.setItem(CLE_STOCKAGE, `${r.script}~${r.cle}`);
-      u.searchParams.delete('g');
-      window.history.replaceState(window.history.state, '', u.toString());
+    try {
+      if (r) window.localStorage.setItem(CLE_STOCKAGE, `${r.script}~${r.cle}`);
+      reglages = r ?? lireParametre(window.localStorage.getItem(CLE_STOCKAGE));
+    } catch {
+      reglages = r; // pas de stockage : valable pour cette visite
     }
-    reglages = r ?? lireParametre(window.localStorage.getItem(CLE_STOCKAGE));
+    // Sur iPhone, le lien reste dans l'adresse pour partir avec l'icône de l'écran d'accueil.
+    const apres = adresseApresLecture(window.location.href, reglages && `${reglages.script}~${reglages.cle}`, {
+      ios: systeme() === 'ios',
+      installee: appInstallee(),
+      lancement: (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type !== 'reload',
+    });
+    if (apres) window.history.replaceState(window.history.state, '', apres);
   } catch {
     reglages = null;
   }
@@ -66,9 +75,8 @@ export function relierAvecLien(texte: string): boolean {
   return true;
 }
 
-/** L'app est-elle ouverte depuis l'écran d'accueil (installée) ? */
-export const appInstallee = (): boolean =>
-  typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
+/** Le lien à ouvrir dans un autre navigateur : l'adresse de l'app et ses réglages. */
+export const lienComplet = (): string => `${window.location.origin}${window.location.pathname}${reglages ? `?g=${reglages.script}~${reglages.cle}` : ''}`;
 
 /** La Tour lit-elle un Google Sheet ? */
 export const googleActif = (): boolean => !!reglages;

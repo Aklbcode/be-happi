@@ -5,7 +5,18 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../data/store';
 import { adressePourConnexion, demanderCode, validerCode } from '../data/google';
+import { GuideTelephone, guideUtile, titreGuide } from './GuideTelephone';
 import { Tour } from './Marque';
+
+// « Continuer sans l'icône » est retenu : au retour de la boîte mail, on ne remontre pas le guide.
+const CLE_GUIDE = 'ipes-guide-passe';
+const guidePasse = (): boolean => {
+  try {
+    return window.localStorage.getItem(CLE_GUIDE) === '1';
+  } catch {
+    return false;
+  }
+};
 
 const ADRESSE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -23,6 +34,7 @@ export function ConnexionCode() {
   const [etape, setEtape] = useState<'adresse' | 'code'>('adresse');
   const [envoi, setEnvoi] = useState(false);
   const [erreur, setErreur] = useState('');
+  const [guide, setGuide] = useState(() => guideUtile() && !guidePasse());
 
   useEffect(() => {
     let actif = true;
@@ -60,6 +72,32 @@ export function ConnexionCode() {
 
   const adresseOk = ADRESSE.test(mail.trim());
   const codeOk = code.replace(/\D/g, '').length === 6;
+
+  if (guide)
+    return (
+      <section className="ecran ecran--connexion" aria-label={titreGuide()}>
+        <div className="pile pile--12 connexion-code">
+          <Tour taille={48} />
+          <p className="sous-titre">Avant de te connecter</p>
+          <h1 className="titre-xl">{titreGuide()}</h1>
+          <GuideTelephone connecte={false} />
+          <button
+            type="button"
+            className="lien-action"
+            onClick={() => {
+              setGuide(false);
+              try {
+                window.localStorage.setItem(CLE_GUIDE, '1');
+              } catch {
+                /* rien */
+              }
+            }}
+          >
+            Continuer sans l’icône
+          </button>
+        </div>
+      </section>
+    );
 
   return (
     <section className="ecran ecran--connexion" aria-label="Connexion">
@@ -130,6 +168,11 @@ export function ConnexionCode() {
               </button>
             </div>
           </form>
+        )}
+        {guideUtile() && (
+          <button type="button" className="lien-action" onClick={() => setGuide(true)}>
+            {titreGuide()}
+          </button>
         )}
         <p className="petit">Une seule fois par appareil : ensuite, IPES App s’ouvre directement. Ni mot de passe, ni rien à installer.</p>
       </div>

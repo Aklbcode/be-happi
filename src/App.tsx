@@ -17,7 +17,8 @@ import { AppareilAApprouver } from './ui/AppareilAApprouver';
 import { ConnexionCode } from './ui/ConnexionCode';
 import { CollerLien } from './ui/CollerLien';
 import { OPTIONS } from './options';
-import { appInstallee, appareilEnAttente, choixEnAttente, connexionRequise, googleActif } from './data/google';
+import { appInstallee } from './lib/appareil';
+import { appareilEnAttente, choixEnAttente, connexionRequise, googleActif } from './data/google';
 import { Aujourdhui } from './screens/Aujourdhui';
 import { Horaire } from './screens/Horaire';
 import { Deplacer } from './screens/Deplacer';
@@ -61,7 +62,7 @@ function Coquille() {
   // Version Google : pas encore reconnu (choisir son nom), ou rôle demandé depuis un appareil pas encore approuvé.
   const bloque = googleActif() && appareilEnAttente() === 'bloque';
   const aConnecter = googleActif() && !!connexionRequise();
-  // App installée sans lien d'école (iPhone : l'écran d'accueil ne voit pas Safari) : pas la démo.
+  // App installée sans lien d'école (icône d'iPhone posée depuis une adresse sans « ?g= ») : pas la démo.
   const aRelier = demo && !__DEMO_FORCEE__ && appInstallee();
   const ecranSeul = aRelier || aConnecter || bloque || (googleActif() && !!choixEnAttente());
   let vue: ReactNode;

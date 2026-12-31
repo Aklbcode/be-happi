@@ -6,7 +6,19 @@
     <meta name="theme-color" content="#24453C" />
     <meta name="description" content="IPES App : l'école en direct pour les profs, éducateurs, secrétariat, direction, service technique et élèves de l'IPES Tubize." />
     <title>IPES App</title>
-    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="IPES App" />
+    <script>
+      // Pas de manifeste sur iPhone et iPad : son « start_url » ferait perdre à l'icône de l'écran
+      // d'accueil le lien de l'école. Sans lui, iOS garde l'adresse affichée. Voir src/lib/appareil.ts.
+      if (!/iPhone|iPad|iPod/i.test(navigator.userAgent) && !(/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+        var manifeste = document.createElement('link');
+        manifeste.rel = 'manifest';
+        manifeste.href = './manifest.webmanifest';
+        document.head.appendChild(manifeste);
+      }
+    </script>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />

@@ -1,5 +1,5 @@
-// App ajoutée à l'écran d'accueil (surtout sur iPhone) : elle ne voit pas le lien d'IPES App ouvert
-// dans le navigateur. On colle ce lien une fois, au lieu de tomber sur la démo.
+// Secours : d'habitude, le lien part avec l'icône (voir lib/appareil.ts). Si l'icône s'ouvre quand même
+// sans lien (ancienne icône d'iPhone, adresse sans « ?g= »), on le colle une fois, au lieu de la démo.
 
 import { useState } from 'react';
 import { relierAvecLien } from '../data/google';
