@@ -6,6 +6,8 @@
 // Les réglages (adresse du script et clé) arrivent par l'adresse de l'onglet Teams :
 //   https://aklbcode.github.io/be-happi/?inTeams=1&g=<ID du script>~<clé>
 // Ils ne sont jamais écrits dans le code public.
+// La clé peut manquer (« ?g=<ID du script> », adresse courte) : le script n'accepte alors que la
+// connexion par code reçu par mail, et les demandes qui portent une session ouverte ainsi.
 //
 // Pour que tout le reste de l'app marche sans changer, ce module répond aux appels Microsoft Graph
 // comme le ferait SharePoint (même principe que la simulation), en lisant et écrivant dans le Sheet.
@@ -14,17 +16,20 @@ import { adresseApresLecture, appInstallee, systeme } from '../lib/appareil';
 
 export interface ReglagesGoogle {
   script: string; // ID du déploiement (…/macros/s/<ID>/exec)
-  cle: string;
+  cle: string; // '' : lien sans clé
 }
 
 const CLE_STOCKAGE = 'latour-google';
-const FORME = /^([A-Za-z0-9_-]{20,})~([A-Za-z0-9_-]{16,})$/;
+const FORME = /^([A-Za-z0-9_-]{20,})(?:~([A-Za-z0-9_-]{16,}))?$/;
 
-/** « ID~clé » → réglages ; null si mal formé. */
+/** « ID~clé » ou « ID » seul → réglages ; null si mal formé. */
 export function lireParametre(texte: string | null | undefined): ReglagesGoogle | null {
   const m = FORME.exec((texte ?? '').trim());
-  return m ? { script: m[1], cle: m[2] } : null;
+  return m ? { script: m[1], cle: m[2] ?? '' } : null;
 }
+
+/** Réglages → « ID~clé », ou « ID » sans clé. */
+export const ecrireParametre = (r: ReglagesGoogle): string => (r.cle ? `${r.script}~${r.cle}` : r.script);
 
 let reglages: ReglagesGoogle | null = null;
 
@@ -34,13 +39,13 @@ let reglages: ReglagesGoogle | null = null;
     const u = new URL(window.location.href);
     const r = lireParametre(u.searchParams.get('g'));
     try {
-      if (r) window.localStorage.setItem(CLE_STOCKAGE, `${r.script}~${r.cle}`);
+      if (r) window.localStorage.setItem(CLE_STOCKAGE, ecrireParametre(r));
       reglages = r ?? lireParametre(window.localStorage.getItem(CLE_STOCKAGE));
     } catch {
       reglages = r; // pas de stockage : valable pour cette visite
     }
     // Sur iPhone, le lien reste dans l'adresse pour partir avec l'icône de l'écran d'accueil.
-    const apres = adresseApresLecture(window.location.href, reglages && `${reglages.script}~${reglages.cle}`, {
+    const apres = adresseApresLecture(window.location.href, reglages && ecrireParametre(reglages), {
       ios: systeme() === 'ios',
       installee: appInstallee(),
       lancement: (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type !== 'reload',
@@ -67,7 +72,7 @@ export function relierAvecLien(texte: string): boolean {
   }
   if (!r) return false;
   try {
-    window.localStorage.setItem(CLE_STOCKAGE, `${r.script}~${r.cle}`);
+    window.localStorage.setItem(CLE_STOCKAGE, ecrireParametre(r));
   } catch {
     return false;
   }
@@ -76,7 +81,7 @@ export function relierAvecLien(texte: string): boolean {
 }
 
 /** Le lien à ouvrir dans un autre navigateur : l'adresse de l'app et ses réglages. */
-export const lienComplet = (): string => `${window.location.origin}${window.location.pathname}${reglages ? `?g=${reglages.script}~${reglages.cle}` : ''}`;
+export const lienComplet = (): string => `${window.location.origin}${window.location.pathname}${reglages ? `?g=${ecrireParametre(reglages)}` : ''}`;
 
 /** La Tour lit-elle un Google Sheet ? */
 export const googleActif = (): boolean => !!reglages;
@@ -143,7 +148,7 @@ async function script(action: string, donnees: Record<string, unknown> = {}): Pr
 async function envoyerAuScript(donnees: Record<string, unknown>, essais: number): Promise<any> {
   if (!reglages) throw new ErreurScript(400, 'IPES App n’est pas reliée à un Google Sheet.');
   const url = `https://script.google.com/macros/s/${reglages.script}/exec`;
-  const corps = JSON.stringify({ cle: reglages.cle, appareil: appareil(), ...donnees });
+  const corps = JSON.stringify({ ...(reglages.cle ? { cle: reglages.cle } : {}), appareil: appareil(), ...donnees });
   // Une lecture qui échoue sur le réseau (téléphone qui sort de veille, Google lent à démarrer) est
   // retentée deux fois. Une écriture, jamais : elle a peut-être été faite.
   let r: any;

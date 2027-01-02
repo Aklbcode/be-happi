@@ -110,6 +110,8 @@ const appeler = (o: Record<string, unknown>) => JSON.parse(doPost({ postData: { 
 
 test('le réglage « ID~clé » se lit, et rien d’autre', () => {
   assert.deepEqual(lireParametre('AKfycbxTESTTESTTESTTEST~abcdefghijklmnop'), { script: 'AKfycbxTESTTESTTESTTEST', cle: 'abcdefghijklmnop' });
+  assert.deepEqual(lireParametre('AKfycbxTESTTESTTESTTEST'), { script: 'AKfycbxTESTTESTTESTTEST', cle: '' }, 'adresse courte : sans clé');
+  assert.equal(lireParametre('AKfycbxTESTTESTTESTTEST~'), null);
   assert.equal(lireParametre('court~cle'), null);
   assert.equal(lireParametre(''), null);
 });
@@ -635,4 +637,35 @@ test('hors de Teams : connexion par un code reçu par mail, une session par appa
   assert.equal(moi.email, 'jean.martin@ecole.example');
   const ds = await chargerSharePoint(moi.email, moi.prenom);
   assert.equal(ds.moi.nom, 'MARTIN (math)');
+});
+
+test('lien sans clé (adresse courte) : seulement le code par mail, puis la session', async () => {
+  const monter = (obligatoire: boolean) => {
+    const c = vm.createContext({ ...contexte });
+    vm.runInContext(codeGs(obligatoire).replace('__CLE__', CLE), c);
+    return (o: Record<string, unknown>) => JSON.parse((c.doPost as (e: unknown) => string)({ postData: { contents: JSON.stringify(o) } }));
+  };
+  const dire = monter(true);
+  const jean = 'jean.martin@ecole.example';
+  // Sans session : aucune donnée, aucune recherche de nom, aucune écriture, quelle que soit l'adresse annoncée.
+  for (const action of ['lire', 'qui', 'chercher', 'associer', 'creer', 'modifier', 'supprimer', 'reserverPlage', 'deciderCours']) {
+    const r = dire({ action, mail: 'direction@ecole.example', appareil: 'x', texte: 'mar', nom: 'LAMBERT', liste: 'Absences', fields: {} });
+    assert.deepEqual(r, { status: 401, erreur: 'SESSION' }, action);
+  }
+  assert.equal(dire({ action: 'lire', mail: jean, appareil: 'x', session: 'a'.repeat(64) }).erreur, 'SESSION');
+  assert.equal(dire({ action: 'code', mail: 'eleve.x@ecole.example', appareil: 'x' }).status, 404);
+  // Une clé fausse est refusée, même pour demander un code.
+  assert.equal(dire({ action: 'code', cle: 'fausse', mail: jean, appareil: 'x' }).erreur, 'Clé refusée.');
+  // Code pas obligatoire : la clé reste la seule protection, donc elle est exigée.
+  for (const action of ['lire', 'code']) assert.equal(monter(false)({ action, mail: jean, appareil: 'x' }).erreur, 'Clé refusée.');
+
+  // Dans l'app, avec l'adresse courte : code, puis l'horaire ; rien n'envoie de clé.
+  const corpsVus: string[] = [];
+  utiliserReglagesGoogle(lireParametre('AKfycbxTESTTESTTESTTEST'), async (_u: string, corps: string) => (corpsVus.push(corps), dire(JSON.parse(corps))), '', null);
+  await assert.rejects(() => profil(), /CONNEXION/);
+  await demanderCode(jean);
+  await validerCode(jean, /(\d{6})/.exec([...mailsEnvoyes].reverse().find((m) => m.to === jean)!.subject)![1]);
+  const moi = await profil();
+  assert.equal((await chargerSharePoint(moi.email, moi.prenom)).moi.nom, 'MARTIN (math)');
+  assert.ok(corpsVus.every((c) => !('cle' in JSON.parse(c))));
 });

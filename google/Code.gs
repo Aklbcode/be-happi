@@ -37,7 +37,7 @@
  */
 
 /** La version de ce script : visible en ouvrant l'adresse …/exec dans un navigateur. */
-const VERSION_SCRIPT = '2026-12-21';
+const VERSION_SCRIPT = '2027-01-02';
 
 const CLE = '__CLE__';
 
@@ -132,7 +132,10 @@ function doPost(e) {
   } catch (err) {
     return json({ status: 400, erreur: 'Requête illisible.' });
   }
-  if (!q || q.cle !== cle) return json({ status: 401, erreur: 'Clé refusée.' });
+  // Lien sans clé (adresse courte) : accepté seulement si le code par mail est obligatoire, car la
+  // session fait alors foi. Une clé fausse reste toujours refusée.
+  const sansCle = !!q && !q.cle && codeObligatoire();
+  if (!q || (q.cle !== cle && !sansCle)) return json({ status: 401, erreur: 'Clé refusée.' });
   try {
     // Connexion par code (hors de Teams) : demander un code, puis l'échanger contre une session.
     if (q.action === 'code' || q.action === 'verifier') {
@@ -304,6 +307,9 @@ function prevenirAppareil(mail, a) {
  * CODE_OBLIGATOIRE (conseillé dès que le lien de l'app circule) : toute demande sans session est
  * refusée, même depuis Teams. Une adresse envoyée par l'app n'est alors plus jamais crue sur parole.
  *
+ * Le lien de l'app peut alors circuler sans la clé (« ?g=<ID du déploiement> ») : sans session, le
+ * script ne sait faire que deux choses, envoyer un code et le vérifier.
+ *
  * Un code n'est envoyé qu'aux adresses connues : colonne Email de l'onglet Profs, ou onglet Roles.
  * Prenom.nom@ n'est accepté que si DOMAINE_PERSONNEL est réglé sur un domaine réservé au personnel
  * (sinon un élève qui porte le nom d'un prof pourrait recevoir le code de ce prof).
@@ -337,18 +343,33 @@ function connuPourCode(mail) {
   return trouves.length === 1 && !avecMail(trouves[0]);
 }
 
+/** Une seule exécution à la fois (un verrou pris trop longtemps lève une erreur : réponse 503). */
+function unALaFois(f) {
+  const verrou = LockService.getScriptLock();
+  verrou.waitLock(10000);
+  try {
+    return f();
+  } finally {
+    verrou.releaseLock();
+  }
+}
+
 function envoyerCode(mail, appareil) {
   const a = idAppareil(appareil);
   const c = cacheScript();
   if (!a || !c || typeof MailApp === 'undefined') return { status: 503, erreur: 'Envoi de code indisponible pour le moment.' };
   if (!connuPourCode(mail)) return { status: 404, erreur: "Cette adresse n'est pas dans la liste du personnel d'IPES App. Vérifie-la, ou demande à la personne qui gère l'app de l'ajouter." };
   const heure = `cn|${mail}|${Math.floor(Date.now() / 3600000)}`;
-  const n = Number(c.get(heure) || 0);
-  if (n >= 3) return { status: 429, erreur: 'Trois codes déjà envoyés cette heure-ci : utilise le dernier reçu, ou réessaie plus tard.' };
   if (MailApp.getRemainingDailyQuota() < 3) return { status: 503, erreur: "Plus d'envoi de code possible aujourd'hui (limite de Google). Réessaie demain matin." };
+  // Compté sous verrou : des demandes simultanées ne passent pas à côté de la limite.
+  const n = unALaFois(() => {
+    const k = Number(c.get(heure) || 0);
+    if (k < 3) c.put(heure, String(k + 1), 3700);
+    return k;
+  });
+  if (n >= 3) return { status: 429, erreur: 'Trois codes déjà envoyés cette heure-ci : utilise le dernier reçu, ou réessaie plus tard.' };
   const code = String(hasard() % 1000000).padStart(6, '0');
   c.put(`code|${mail}|${a}`, JSON.stringify({ h: hacher(code), n: 0 }), 600);
-  c.put(heure, String(n + 1), 3700);
   MailApp.sendEmail({
     to: mail,
     subject: `IPES App · ton code : ${code}`,
@@ -370,19 +391,24 @@ function verifierCode(mail, code, appareil) {
   const c = cacheScript();
   if (!a || !c) return { status: 503, erreur: 'Vérification indisponible pour le moment.' };
   const k = `code|${mail}|${a}`;
-  const brut = c.get(k);
-  if (!brut) return { status: 401, erreur: 'Code expiré : demandes-en un nouveau.' };
-  const o = JSON.parse(brut);
-  if (o.n >= 5) {
+  // Compté sous verrou : cent essais envoyés en même temps ne valent pas plus que cinq.
+  const refus = unALaFois(() => {
+    const brut = c.get(k);
+    if (!brut) return 'Code expiré : demandes-en un nouveau.';
+    const o = JSON.parse(brut);
+    if (o.n >= 5) {
+      c.remove(k);
+      return "Trop d'essais : demande un nouveau code.";
+    }
+    if (hacher(String(code || '').replace(/\D/g, '')) !== o.h) {
+      o.n += 1;
+      c.put(k, JSON.stringify(o), 600);
+      return 'Code incorrect.';
+    }
     c.remove(k);
-    return { status: 401, erreur: "Trop d'essais : demande un nouveau code." };
-  }
-  if (hacher(String(code || '').replace(/\D/g, '')) !== o.h) {
-    o.n += 1;
-    c.put(k, JSON.stringify(o), 600);
-    return { status: 401, erreur: 'Code incorrect.' };
-  }
-  c.remove(k);
+    return '';
+  });
+  if (refus) return { status: 401, erreur: refus };
   const session = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
   // « # » devant : le Sheet ne prend jamais l'empreinte pour un nombre.
   feuilleConnexions().appendRow([mail, a, `#${hacher(session)}`, new Date().toISOString()]);
